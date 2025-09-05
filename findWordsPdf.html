@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <title>Wyszukiwanie zdań w PDF</title>
+  <!-- Ładujemy bibliotekę pdf.js z CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
+  <script>
+    // Konfiguracja ścieżki do workera
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.worker.min.js';
+  </script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 30px;
+    }
+    h1 {
+      font-size: 24px;
+    }
+    #status {
+      margin-top: 15px;
+      font-style: italic;
+      color: #555;
+    }
+    input, button {
+      padding: 8px;
+      margin: 5px 0;
+    }
+  </style>
+</head>
+<body>
+  <h1>Wyszukiwanie zdań w pliku PDF</h1>
+  <!-- Wgrywanie pliku PDF -->
+  <input type="file" id="fileInput" accept="application/pdf"><br>
+  <!-- Pole z kryteriami wyszukiwania (słowa oddzielone spacją, przecinkiem, średnikiem, etc.) -->
+  <input type="text" id="searchInput" placeholder="Wprowadź szukane słowa (np. słowo1, słowo2)"><br>
+  <!-- Dwa przyciski odpowiadające dwóm trybom wyszukiwania -->
+  <button id="processBtnSentence">Procesuj PDF (wszystkie słowa w jednym zdaniu)</button>
+  <button id="processBtnDoc">Procesuj PDF (w całym dokumencie)</button>
+  <p id="status"></p>
+
+  <script>
+    // Funkcja tworzy plik tekstowy i inicjuje jego pobieranie
+    function downloadTextFile(filename, text) {
+      const blob = new Blob([text], { type: 'text/plain' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = filename;
+      document.body.appendChild(link); // wymagane w niektórych przeglądarkach
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    // Funkcja przetwarzająca PDF
+    function processPDF(mode) {
+      const fileInput = document.getElementById('fileInput');
+      const searchInput = document.getElementById('searchInput');
+      const status = document.getElementById('status');
+
+      if (!fileInput.files.length) {
+        status.textContent = 'Wybierz plik PDF.';
+        return;
+      }
+
+      const searchValue = searchInput.value.trim();
+      if (searchValue === "") {
+        status.textContent = 'Proszę podać słowa do wyszukania.';
+        return;
+      }
+      
+      // Rozdzielamy ciąg wyszukiwania przy użyciu separatorów: spacja, przecinek, średnik (lub inne białe znaki)
+      const searchWords = searchValue.toLowerCase().split(/[\s,;]+/).filter(word => word.length > 0);
+
+      const file = fileInput.files[0];
+      status.textContent = 'Trwa przetwarzanie pliku PDF...';
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const arrayBuffer = e.target.result;
+
+        // Ładujemy PDF przy użyciu pdf.js
+        pdfjsLib.getDocument({ data: arrayBuffer }).promise.then(pdf => {
+          const numPages = pdf.numPages;
+          const pagePromises = [];
+
+          for (let i = 1; i <= numPages; i++) {
+            pagePromises.push(
+              pdf.getPage(i).then(page =>
+                page.getTextContent().then(textContent => {
+                  // Łączenie fragmentów tekstu z danej strony
+                  const pageText = textContent.items.map(item => item.str).join(' ');
+                  return pageText;
+                })
+              )
+            );
+          }
+
+          Promise.all(pagePromises).then(pagesText => {
+            // Łączymy tekst ze wszystkich stron
+            const fullText = pagesText.join(' ');
+            // Dzielimy tekst na zdania przy użyciu wyrażenia regularnego (lazily wykrywamy zakończenia zdań)
+            const sentences = fullText.match(/[^\.!\?]+[\.!\?]+/g) || [];
+
+            let filteredSentences = [];
+            if (mode === 'sentence') {
+              // Każde zdanie musi zawierać wszystkie szukane słowa
+              filteredSentences = sentences.filter(sentence => {
+                let cleanSentence = sentence.replace(/\s+/g, ' ').trim().toLowerCase();
+                return searchWords.every(word => cleanSentence.includes(word));
+              });
+            } else if (mode === 'document') {
+              // W trybie "dokument" szukamy zdań zawierających przynajmniej jedno szukane słowo
+              filteredSentences = sentences.filter(sentence => {
+                let cleanSentence = sentence.replace(/\s+/g, ' ').trim().toLowerCase();
+                return searchWords.some(word => cleanSentence.includes(word));
+              });
+            }
+            // Usuwamy nadmiarowe spacje i każde zdanie zapisujemy w osobnej linii
+            const resultText = filteredSentences.map(s => s.replace(/\s+/g, ' ').trim()).join("\n");
+
+            // Pobieramy plik wynikowy
+            downloadTextFile('diamond.txt', resultText);
+            status.textContent = `Znaleziono ${filteredSentences.length} pasujących zdań. Plik diamond.txt został pobrany.`;
+          }).catch(err => {
+            console.error(err);
+            status.textContent = 'Błąd podczas przetwarzania stron PDF.';
+          });
+        }).catch(err => {
+          console.error(err);
+          status.textContent = 'Błąd podczas ładowania pliku PDF.';
+        });
+      };
+
+      reader.onerror = function() {
+        status.textContent = 'Błąd przy odczycie pliku.';
+      };
+
+      reader.readAsArrayBuffer(file);
+    }
+
+    // Nasłuchiwanie zdarzeń dla obu przycisków:
+    document.getElementById('processBtnSentence').addEventListener('click', () => {
+      processPDF('sentence');
+    });
+
+    document.getElementById('processBtnDoc').addEventListener('click', () => {
+      processPDF('document');
+    });
+  </script>
+</body>
+</html>
